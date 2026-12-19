@@ -4,8 +4,6 @@ import librosa
 import argparse
 import numpy as np
 import soundfile as sf
-import pyworld as pw
-import parselmouth
 import hashlib
 from ast import literal_eval
 from slicer import Slicer
@@ -103,7 +101,7 @@ def parse_args(args=None, namespace=None):
         type=str,
         required=False,
         default='rmvpe',
-        help="pitch extrator type: parselmouth, dio, harvest, crepe, fcpe, rmvpe (default)",
+        help="pitch extrator type: crepe, fcpe, rmvpe (default)",
     )
     parser.add_argument(
         "-fmin",
@@ -153,6 +151,33 @@ def parse_args(args=None, namespace=None):
         default='auto',
         help="t_start | default: auto",
     )
+    parser.add_argument(
+        "-seed",
+        "--seed",
+        type=int,
+        required=False,
+        default=None,
+        help="random seed for reproducible Reflow sampling | default: random",
+    )
+    parser.add_argument(
+        "-rtol", "--rtol",
+        type=float,
+        default=3e-4,
+        help="DOPRI5 relative tolerance"
+    )
+    parser.add_argument(
+        "-atol", "--atol",
+        type=float,
+        default=3e-6,
+        help="DOPRI5 absolute tolerance"
+    )
+    parser.add_argument(
+        "-max-nfe", "--max-nfe",
+        type=int,
+        default=1000,
+        help="DOPRI5 maximum neural network evaluations per slice"
+    )
+
     return parser.parse_args(args=args, namespace=namespace)
 
     
@@ -316,6 +341,14 @@ if __name__ == '__main__':
     current_length = 0
     segments = split(audio, sample_rate, hop_size)
     print('Cut the input audio into ' + str(len(segments)) + ' slices')
+
+    # initialize a single RNG for the entire audio generation
+    generator = None
+    if cmd.seed is not None:
+        generator = torch.Generator(device=device)
+        generator.manual_seed(cmd.seed)
+        print('Inference seed: ' + str(cmd.seed))
+
     with torch.no_grad():
         for segment in tqdm(segments):
             start_frame = segment[0]
@@ -331,9 +364,13 @@ if __name__ == '__main__':
                     spk_mix_dict = spk_mix_dict,
                     aug_shift = formant_shift_key,
                     vocoder=vocoder,
-                    infer_step=infer_step, 
+                    infer_step=infer_step,
                     method=method,
-                    t_start=t_start)
+                    t_start=t_start,
+                    generator=generator,
+                    rtol=cmd.rtol,
+                    atol=cmd.atol,
+                    max_nfe=cmd.max_nfe)
             seg_output = vocoder.infer(seg_mel, seg_f0)
             seg_output *= mask[:, start_frame * args.data.block_size : (start_frame + seg_units.size(1)) * args.data.block_size]
             seg_output = seg_output.squeeze().cpu().numpy()

@@ -184,7 +184,7 @@ class Unit2Wav(nn.Module):
 
     def forward(self, units, f0, volume, spk_id=None, spk_mix_dict=None, aug_shift=None, vocoder=None,
                 gt_spec=None, infer=True, return_wav=False, infer_step=10, method='euler', t_start=0.0, 
-                silence_front=0, use_tqdm=True):
+                silence_front=0, use_tqdm=True, generator=None, rtol=1e-3, atol=1e-5, max_nfe=1000):
         
         '''
         input: 
@@ -210,7 +210,19 @@ class Unit2Wav(nn.Module):
             if gt_spec is not None and ddsp_mel is None:
                 ddsp_mel = gt_spec
             if t_start < 1.0:
-                mel = self.reflow_model(ddsp_mel, gt_spec=ddsp_mel, infer=True, infer_step=infer_step, method=method, t_start=t_start, use_tqdm=use_tqdm)
+                mel = self.reflow_model(
+                    ddsp_mel,
+                    gt_spec=ddsp_mel,
+                    infer=True,
+                    infer_step=infer_step,
+                    method=method,
+                    t_start=t_start,
+                    use_tqdm=use_tqdm,
+                    generator=generator,
+                    rtol=rtol,
+                    atol=atol,
+                    max_nfe=max_nfe
+                )
             else:
                 mel = ddsp_mel
             if return_wav:

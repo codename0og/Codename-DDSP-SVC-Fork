@@ -3,8 +3,6 @@ import numpy as np
 import yaml
 import torch
 import torch.nn.functional as F
-import pyworld as pw
-import parselmouth
 import torchcrepe
 import resampy
 from transformers import HubertModel, HubertConfig, Wav2Vec2FeatureExtractor
@@ -45,50 +43,13 @@ class F0_Extractor:
     def extract(self, audio, uv_interp = False, device = None, silence_front = 0): # audio: 1d numpy array
         # extractor start time
         n_frames = int(len(audio) // self.hop_size) + 1
-                
+        
         start_frame = int(silence_front * self.sample_rate / self.hop_size)
         real_silence_front = start_frame * self.hop_size / self.sample_rate
         audio = audio[int(np.round(real_silence_front * self.sample_rate)) : ]
         
-        # extract f0 using parselmouth
-        if self.f0_extractor == 'parselmouth':
-            l_pad = int(np.ceil(1.5 / self.f0_min * self.sample_rate))
-            r_pad = int(self.hop_size * ((len(audio) - 1) // self.hop_size + 1) - len(audio) + l_pad + 1)
-            s = parselmouth.Sound(np.pad(audio, (l_pad, r_pad)), self.sample_rate).to_pitch_ac(
-                time_step = self.hop_size / self.sample_rate, 
-                voicing_threshold = 0.6,
-                pitch_floor = self.f0_min, 
-                pitch_ceiling = self.f0_max)
-            assert np.abs(s.t1 - 1.5 / self.f0_min) < 0.001
-            f0 = np.pad(s.selected_array['frequency'], (start_frame, 0))
-            if len(f0) < n_frames:
-                f0 = np.pad(f0, (0, n_frames - len(f0)))
-            f0 = f0[: n_frames]
-            
-        # extract f0 using dio
-        elif self.f0_extractor == 'dio':
-            _f0, t = pw.dio(
-                audio.astype('double'), 
-                self.sample_rate, 
-                f0_floor = self.f0_min, 
-                f0_ceil = self.f0_max, 
-                channels_in_octave=2, 
-                frame_period = (1000 * self.hop_size / self.sample_rate))
-            f0 = pw.stonemask(audio.astype('double'), _f0, t, self.sample_rate)
-            f0 = np.pad(f0.astype('float'), (start_frame, n_frames - len(f0) - start_frame))
-        
-        # extract f0 using harvest
-        elif self.f0_extractor == 'harvest':
-            f0, _ = pw.harvest(
-                audio.astype('double'), 
-                self.sample_rate, 
-                f0_floor = self.f0_min, 
-                f0_ceil = self.f0_max, 
-                frame_period = (1000 * self.hop_size / self.sample_rate))
-            f0 = np.pad(f0.astype('float'), (start_frame, n_frames - len(f0) - start_frame))
-        
         # extract f0 using crepe        
-        elif self.f0_extractor == 'crepe':
+        if self.f0_extractor == 'crepe':
             if device is None:
                 device = 'cuda' if torch.cuda.is_available() else 'cpu'
             resample_kernel = self.resample_kernel.to(device)
