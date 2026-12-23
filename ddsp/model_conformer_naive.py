@@ -6,6 +6,24 @@ import torch.nn.functional as F
 # License: MIT
 
       
+class DropPath(nn.Module):
+    """Stochastic depth: randomly drop residual branches per sample during training."""
+
+    def __init__(self, drop_prob: float = 0.):
+        super().__init__()
+        if not (0. <= drop_prob < 1.):
+            raise ValueError(f'drop_path rate must be in [0, 1), got {drop_prob}')
+        self.drop_prob = drop_prob
+
+    def forward(self, x):
+        if self.drop_prob == 0. or not self.training:
+            return x
+        keep_prob = 1. - self.drop_prob
+        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+        random_tensor = x.new_empty(shape).bernoulli_(keep_prob)
+        return x * random_tensor / keep_prob
+
+
 class ConformerNaiveEncoder(nn.Module):
     """
     Conformer Naive Encoder
@@ -18,6 +36,8 @@ class ConformerNaiveEncoder(nn.Module):
         conv_only (bool): Whether to use only conv module without attention, default False
         conv_dropout (float): Dropout rate of conv module, default 0.
         atten_dropout (float): Dropout rate of attention module, default 0.
+        drop_path (float): Maximum stochastic-depth rate, linearly scaled from 0
+            at the first layer to `drop_path` at the last layer. default 0.
     """
 
     def __init__(self,
@@ -27,7 +47,8 @@ class ConformerNaiveEncoder(nn.Module):
                  use_norm: bool = False,
                  conv_only: bool = False,
                  conv_dropout: float = 0.,
-                 atten_dropout: float = 0.
+                 atten_dropout: float = 0.,
+                 drop_path: float = 0.
                  ):
         super().__init__()
         self.num_layers = num_layers
@@ -37,10 +58,15 @@ class ConformerNaiveEncoder(nn.Module):
         self.residual_dropout = 0.1  # 废弃代码,仅做兼容性保留
         self.attention_dropout = 0.1  # 废弃代码,仅做兼容性保留
 
+        if num_layers > 1:
+            drop_path_rates = [drop_path * i / (num_layers - 1) for i in range(num_layers)]
+        else:
+            drop_path_rates = [0.0 for _ in range(num_layers)]
         self.encoder_layers = nn.ModuleList(
             [
-                CFNEncoderLayer(dim_model, num_heads, use_norm, conv_only, conv_dropout, atten_dropout)
-                for _ in range(num_layers)
+                CFNEncoderLayer(dim_model, num_heads, use_norm, conv_only,
+                                conv_dropout, atten_dropout, drop_path_rates[i])
+                for i in range(num_layers)
             ]
         )
 
@@ -69,6 +95,7 @@ class CFNEncoderLayer(nn.Module):
         conv_only (bool): Whether to use only conv module without attention, default False
         conv_dropout (float): Dropout rate of conv module, default 0.1
         atten_dropout (float): Dropout rate of attention module, default 0.1
+        drop_path_rate (float): Stochastic-depth drop rate for residual branches, default 0.
     """
 
     def __init__(self,
@@ -77,11 +104,13 @@ class CFNEncoderLayer(nn.Module):
                  use_norm: bool = False,
                  conv_only: bool = False,
                  conv_dropout: float = 0.,
-                 atten_dropout: float = 0.1
+                 atten_dropout: float = 0.1,
+                 drop_path_rate: float = 0.
                  ):
         super().__init__()
 
         self.conformer = ConformerConvModule(dim_model, use_norm=use_norm, dropout=conv_dropout)
+        self.drop_path_conv = DropPath(drop_path_rate)
         
         if not conv_only:
             self.attn = nn.TransformerEncoderLayer(
@@ -92,8 +121,10 @@ class CFNEncoderLayer(nn.Module):
                 activation='gelu'
             )
             self.norm = nn.LayerNorm(dim_model)
+            self.drop_path_attn = DropPath(drop_path_rate)
         else:
             self.attn = None
+            self.drop_path_attn = nn.Identity()
 
     def forward(self, x, mask=None) -> torch.Tensor:
         """
@@ -104,9 +135,9 @@ class CFNEncoderLayer(nn.Module):
             torch.Tensor: Output tensor (#batch, length, dim_model)
         """
         if self.attn is not None:
-            x = x + (self.attn(self.norm(x), mask))
+            x = x + self.drop_path_attn(self.attn(self.norm(x), mask))
 
-        x = x + self.conformer(x)
+        x = x + self.drop_path_conv(self.conformer(x))
 
         return x  # (#batch, length, dim_model)
 

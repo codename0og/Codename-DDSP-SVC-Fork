@@ -44,13 +44,40 @@ def traverse_dir(
     return file_list
 
 
-    
-class DotDict(dict):
-    def __getattr__(*args):         
-        val = dict.get(*args)         
-        return DotDict(val) if type(val) is dict else val   
+# ORIGINAL BROKEN
+# class DotDict(dict):
+    # def __getattr__(*args):         
+        # val = dict.get(*args)         
+        # return DotDict(val) if type(val) is dict else val   
 
-    __setattr__ = dict.__setitem__    
+    # __setattr__ = dict.__setitem__    
+    # __delattr__ = dict.__delitem__
+
+
+# TEMP FIX 1
+# class DotDict(dict):
+    # def __getattr__(self, name):
+        # try:
+            # val = self[name]
+        # except KeyError:
+            # raise AttributeError(name) from None
+        # return DotDict(val) if type(val) is dict else val
+
+    # __setattr__ = dict.__setitem__
+    # __delattr__ = dict.__delitem__
+
+
+
+# Fix
+class DotDict(dict):
+    def __getattr__(self, name):
+        if name.startswith('__') and name.endswith('__'):
+            raise AttributeError(name)
+
+        val = dict.get(self, name)
+        return DotDict(val) if isinstance(val, dict) else val
+
+    __setattr__ = dict.__setitem__
     __delattr__ = dict.__delitem__
 
 

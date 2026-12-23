@@ -1,7 +1,7 @@
 @echo off
 
 setlocal
-title DDSP-SVC Preprocessor
+title Preprocessor
 
 python preprocess.py -c configs/reflow.yaml
 echo.

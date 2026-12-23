@@ -299,10 +299,15 @@ class CombSubSuperFast(torch.nn.Module):
             dim_model=256,
             use_norm=False,
             use_attention=False,
-            use_pitch_aug=False):
+            use_pitch_aug=False,
+            conv_dropout=0.,
+            atten_dropout=0.1,
+            drop_path=0.):
         super().__init__()
 
         print(' [DDSP Model] Combtooth Subtractive Synthesiser')
+        if conv_dropout > 0 or drop_path > 0 or (use_attention and atten_dropout > 0):
+            print(f' [DDSP Model] dropout: conv={conv_dropout}, atten={atten_dropout if use_attention else 0}, drop_path={drop_path}')
         # params
         self.register_buffer("sampling_rate", torch.tensor(sampling_rate))
         self.register_buffer("block_size", torch.tensor(block_size))
@@ -324,7 +329,10 @@ class CombSubSuperFast(torch.nn.Module):
                             dim_model=dim_model,
                             use_norm=use_norm,
                             use_attention=use_attention, 
-                            use_pitch_aug=use_pitch_aug)
+                            use_pitch_aug=use_pitch_aug,
+                            conv_dropout=conv_dropout,
+                            atten_dropout=atten_dropout,
+                            drop_path=drop_path)
     
     def fast_source_gen(self, f0_frames):
         n = torch.arange(self.block_size, device=f0_frames.device)

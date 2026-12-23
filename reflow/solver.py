@@ -66,6 +66,21 @@ def test(args, model, vocoder, loader_test, saver):
     spec_min = -6
     spec_max = 6
     spec_range = 12
+
+    # optional deterministic validation sampling
+    val_seed = args.train.get('seed', None)
+    generator = None
+    if val_seed is not None:
+        generator = torch.Generator(device=args.device)
+        generator.manual_seed(int(val_seed))
+
+    # Media logging is optional and much more expensive than scalar logging.
+    # Missing config values keep the old behavior (log every validation).
+    def _media_due(interval):
+        return interval is not None and interval > 0 and saver.global_step % interval == 0
+
+    log_spec_now = _media_due(args.train.get('log_spec_interval', args.train.interval_val))
+    log_audio_now = _media_due(args.train.get('log_audio_interval', args.train.interval_val))
     
     # run
     with torch.no_grad():
@@ -92,7 +107,11 @@ def test(args, model, vocoder, loader_test, saver):
                     return_wav=False,
                     infer_step=args.infer.infer_step, 
                     method=args.infer.method,
-                    t_start=args.model.t_start)
+                    t_start=args.model.t_start,
+                    generator=generator,
+                    rtol=float(args.infer.get('rtol', 1e-3)),
+                    atol=float(args.infer.get('atol', 1e-5)),
+                    max_nfe=int(args.infer.get('max_nfe', 1000)))
             signal = vocoder.infer(mel, data['f0'])
             ed_time = time.time()
                         
@@ -112,20 +131,23 @@ def test(args, model, vocoder, loader_test, saver):
                 vocoder=vocoder,
                 gt_spec=data['mel'],
                 infer=False,
-                t_start=args.model.t_start)
+                t_start=args.model.t_start,
+                generator=generator)
             test_ddsp_loss += ddsp_loss.item()
             test_reflow_loss += reflow_loss.item()
             
             # log mel
-            saver.log_spec(data['name'][0], data['mel'], mel)
+            if log_spec_now:
+                saver.log_spec(data['name'][0], data['mel'], mel)
             
             # log audio
-            path_audio = os.path.join(args.data.valid_path, 'audio', data['name_ext'][0])
-            audio, sr = librosa.load(path_audio, sr=args.data.sampling_rate)
-            if len(audio.shape) > 1:
-                audio = librosa.to_mono(audio)
-            audio = torch.from_numpy(audio).unsqueeze(0).to(signal)
-            saver.log_audio({fn+'/gt.wav': audio, fn+'/pred.wav': signal})
+            if log_audio_now:
+                path_audio = os.path.join(args.data.valid_path, 'audio', data['name_ext'][0])
+                audio, sr = librosa.load(path_audio, sr=args.data.sampling_rate)
+                if len(audio.shape) > 1:
+                    audio = librosa.to_mono(audio)
+                audio = torch.from_numpy(audio).unsqueeze(0).to(signal)
+                saver.log_audio({fn+'/gt.wav': audio, fn+'/pred.wav': signal})
 
             # 计算指标
             mel_val_mse_all += torch.nn.functional.mse_loss(mel, data['mel']).detach().cpu().numpy()
@@ -234,27 +256,35 @@ def train(args, initial_global_step, model, optimizer, scheduler, vocoder, loade
                 
             # log loss
             if saver.global_step % args.train.interval_log == 0:
-                current_lr =  optimizer.param_groups[0]['lr']
+                if hasattr(optimizer, 'branch_lrs'):
+                    branch_lrs = optimizer.branch_lrs()
+                else:
+                    branch_lrs = {'all': optimizer.param_groups[0]['lr']}
+                current_lr = optimizer.param_groups[0]['lr']
+                lr_text = ' '.join(f'{name}:{lr:.4g}' for name, lr in branch_lrs.items())
                 saver.log_info(
-                    'epoch: {} | {:3d}/{:3d} | {} | batch/s: {:.2f} | lr: {:.6} | loss: {:.3f} | time: {} | step: {}'.format(
+                    'epoch: {} | {:3d}/{:3d} | {} | batch/s: {:.2f} | lr: {} | loss: {:.3f} | time: {} | step: {}'.format(
                         epoch,
                         batch_idx,
                         num_batches,
                         args.env.expdir,
                         args.train.interval_log/saver.get_interval_time(),
-                        current_lr,
+                        lr_text,
                         loss.item(),
                         saver.get_total_time(),
                         saver.global_step
                     )
                 )
                 
-                saver.log_value({
+                log_values = {
                     'train/loss': loss.item(),
                     'train/ddsp_loss': ddsp_loss.item(),
                     'train/reflow_loss': reflow_loss.item(),
                     'train/lr': current_lr
-                })
+                }
+                for name, lr in branch_lrs.items():
+                    log_values[f'train/lr_{name}'] = lr
+                saver.log_value(log_values)
             
             # validation
             if saver.global_step % args.train.interval_val == 0:

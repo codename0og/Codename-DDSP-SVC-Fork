@@ -29,7 +29,10 @@ class Unit2Control(nn.Module):
             dim_model=256,
             use_norm=False,
             use_attention=False,
-            use_pitch_aug=False):
+            use_pitch_aug=False,
+            conv_dropout=0.,
+            atten_dropout=0.1,
+            drop_path=0.):
         super().__init__()
         self.output_splits = output_splits
         self.f0_embed = nn.Linear(1, dim_model)
@@ -57,8 +60,9 @@ class Unit2Control(nn.Module):
                 dim_model=dim_model,
                 use_norm=use_norm,
                 conv_only=not use_attention,
-                conv_dropout=0,
-                atten_dropout=0.1)
+                conv_dropout=conv_dropout,
+                atten_dropout=atten_dropout,
+                drop_path=drop_path)
         self.norm = nn.LayerNorm(dim_model)
         self.n_out = sum([v for k, v in output_splits.items()])
         self.dense_out = weight_norm(nn.Linear(dim_model, self.n_out))

@@ -17,8 +17,11 @@ class RectifiedFlow(nn.Module):
         self.spec_min = spec_min
         self.spec_max = spec_max
     
-    def reflow_loss(self, x_1, t, cond, loss_type='l2_lognorm'):
-        x_0 = torch.randn_like(x_1)
+    def reflow_loss(self, x_1, t, cond, loss_type='l2_lognorm', generator=None):
+        if generator is None:
+            x_0 = torch.randn_like(x_1)
+        else:
+            x_0 = torch.randn(x_1.shape, device=x_1.device, dtype=x_1.dtype, generator=generator)
         x_t = x_0 + t[:, None, None, None] * (x_1 - x_0)
         v_pred = self.velocity_fn(x_t, 1000 * t, cond)
         
@@ -189,9 +192,9 @@ class RectifiedFlow(nn.Module):
         if not infer:
             x_1 = self.norm_spec(gt_spec)
             x_1 = x_1.transpose(1, 2)[:, None, :, :]  # [B, 1, M, T]
-            t = t_start + (1.0 - t_start) * torch.rand(b, device=device)
+            t = t_start + (1.0 - t_start) * torch.rand(b, device=device, generator=generator)
             t = torch.clip(t, 1e-7, 1-1e-7)
-            return self.reflow_loss(x_1, t, cond=cond)
+            return self.reflow_loss(x_1, t, cond=cond, generator=generator)
         else:
             shape = (cond.shape[0], 1, self.out_dims, cond.shape[2]) # [B, 1, M, T]
             

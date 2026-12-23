@@ -46,7 +46,11 @@ def load_model_vocoder(
                     args.model.n_aux_layers,
                     args.model.n_aux_chans,
                     args.model.n_layers,
-                    args.model.n_chans)
+                    args.model.n_chans,
+                    conv_dropout=float(args.model.get('conv_dropout', 0.0)),
+                    atten_dropout=float(args.model.get('atten_dropout', 0.1)),
+                    drop_path=float(args.model.get('drop_path', 0.0)),
+                    reflow_dropout=float(args.model.get('reflow_dropout', 0.0)))
                    
     else:
         raise ValueError(f" [x] Unknown Model: {args.model.type}")
@@ -165,7 +169,11 @@ class Unit2Wav(nn.Module):
             n_aux_layers=3,
             n_aux_chans=256,
             n_layers=6, 
-            n_chans=512):
+            n_chans=512,
+            conv_dropout=0.,
+            atten_dropout=0.1,
+            drop_path=0.,
+            reflow_dropout=0.):
         super().__init__()
         self.sampling_rate = sampling_rate
         self.block_size = block_size
@@ -179,8 +187,14 @@ class Unit2Wav(nn.Module):
                             n_aux_chans if n_aux_chans is not None else 256,
                             use_norm,
                             use_attention, 
-                            use_pitch_aug)
-        self.reflow_model = RectifiedFlow(LYNXNet2(in_dims=out_dims, dim_cond=out_dims, n_layers=n_layers, n_chans=n_chans), out_dims=out_dims)
+                            use_pitch_aug,
+                            conv_dropout=conv_dropout,
+                            atten_dropout=atten_dropout,
+                            drop_path=drop_path)
+        self.reflow_model = RectifiedFlow(
+            LYNXNet2(in_dims=out_dims, dim_cond=out_dims, n_layers=n_layers,
+                     n_chans=n_chans, dropout=reflow_dropout),
+            out_dims=out_dims)
 
     def forward(self, units, f0, volume, spk_id=None, spk_mix_dict=None, aug_shift=None, vocoder=None,
                 gt_spec=None, infer=True, return_wav=False, infer_step=10, method='euler', t_start=0.0, 
@@ -202,7 +216,7 @@ class Unit2Wav(nn.Module):
         if not infer:
             ddsp_loss = F.mse_loss(ddsp_mel, gt_spec)
             if t_start < 1.0:
-                reflow_loss = self.reflow_model(ddsp_mel, gt_spec=gt_spec, t_start=t_start, infer=False)
+                reflow_loss = self.reflow_model(ddsp_mel, gt_spec=gt_spec, t_start=t_start, infer=False, generator=generator)
             else:
                 reflow_loss = torch.tensor(0)
             return ddsp_loss, reflow_loss
