@@ -20,7 +20,7 @@ def get_npy_shape(file_path):
         else:
             raise ValueError("Unsupported .npy file version")
     return shape
-        
+
 def traverse_dir(
         root_dir,
         extensions,
@@ -45,13 +45,13 @@ def traverse_dir(
                     if is_sort:
                         file_list.sort()
                     return file_list
-                
+
                 # check string
                 if (str_include is not None) and (str_include not in pure_path):
                     continue
                 if (str_exclude is not None) and (str_exclude in pure_path):
                     continue
-                
+
                 if not is_ext:
                     ext = pure_path.split('.')[-1]
                     pure_path = pure_path[:-(len(ext)+1)]
@@ -74,15 +74,23 @@ def get_data_loaders(args, whole_audio=False):
         n_spk=args.model.n_spk,
         device=args.train.cache_device,
         fp16=args.train.cache_fp16,
-        use_aug=True)
+        use_aug=True
+    )
+
+    drop_last_batch = bool(args.train.get('drop_last_batch', False))
+
     loader_train = torch.utils.data.DataLoader(
         data_train ,
         batch_size=args.train.batch_size if not whole_audio else 1,
         shuffle=True,
+        drop_last=drop_last_batch and not whole_audio,
         num_workers=args.train.num_workers if args.train.cache_device=='cpu' else 0,
         persistent_workers=(args.train.num_workers > 0) if args.train.cache_device=='cpu' else False,
         pin_memory=True if args.train.cache_device=='cpu' else False
     )
+
+    valid_device = args.train.cache_device if args.train.cache_all_data else 'cpu'
+
     data_valid = AudioDataset(
         args.data.valid_path,
         waveform_sec=args.data.duration,
@@ -91,13 +99,17 @@ def get_data_loaders(args, whole_audio=False):
         load_all_data=args.train.cache_all_data,
         whole_audio=True,
         extensions=args.data.extensions,
-        n_spk=args.model.n_spk)
+        n_spk=args.model.n_spk,
+        device=valid_device,
+        fp16=False
+    )
+
     loader_valid = torch.utils.data.DataLoader(
         data_valid,
         batch_size=1,
         shuffle=False,
         num_workers=0,
-        pin_memory=True
+        pin_memory=(valid_device == 'cpu')
     )
     return loader_train, loader_valid 
 
@@ -118,7 +130,7 @@ class AudioDataset(Dataset):
         use_aug=False,
     ):
         super().__init__()
-        
+
         self.sample_rate = sample_rate
         self.hop_size = hop_size
         self.crop_len = int(waveform_sec * sample_rate / hop_size)
@@ -138,7 +150,7 @@ class AudioDataset(Dataset):
             print('Load all the data from :', path_root)
         else:
             print('Load the f0, volume data from :', path_root)
-        
+
         def _load_single_file(name_ext):
             name = os.path.splitext(name_ext)[0]
 
@@ -190,13 +202,6 @@ class AudioDataset(Dataset):
                     aug_mel = aug_mel.half()
                     units = units.half()
                 else:
-                    # Do not rely on np.load's dtype. With preprocess.py's
-                    # --store_dtype fp16 these files are fp16 on disk, and
-                    # feeding fp16 tensors into fp32 model weights fails in
-                    # conv1d with "Input type (struct c10::Half) and bias type
-                    # (float) should be the same" -- reachable through the
-                    # validation dataset, which is built with fp16=False and
-                    # runs test() without autocast.
                     mel = mel.float()
                     aug_mel = aug_mel.float()
                     units = units.float()
@@ -236,10 +241,9 @@ class AudioDataset(Dataset):
     def __getitem__(self, file_idx):
         name_ext = self.paths[file_idx]
         data_buffer = self.data_buffer[name_ext]
-        # check duration. if too short, then skip
+        # Check duration. Skip if too short.
         if data_buffer['frame_len'] < self.crop_len:
             return self.__getitem__( (file_idx + 1) % len(self.paths))
-            
         # get item
         return self.get_data(name_ext, data_buffer)
 
@@ -259,7 +263,7 @@ class AudioDataset(Dataset):
             mel = torch.from_numpy(mel).float() 
         else:
             mel = mel[start_frame : start_frame + units_frame_len]
-            
+
         # load units
         units = data_buffer.get('units')
         if units is None:
@@ -276,18 +280,18 @@ class AudioDataset(Dataset):
         if aug_flag:
             aug_shift = self.pitch_aug_dict[name_ext]
         f0_frames = 2 ** (aug_shift / 12) * f0[start_frame : start_frame + units_frame_len]
-        
+
         # load volume
         vol_key = 'aug_vol' if aug_flag else 'volume'
         volume = data_buffer.get(vol_key)
         volume_frames = volume[start_frame : start_frame + units_frame_len]
-        
+
         # load spk_id
         spk_id = data_buffer.get('spk_id')
-        
+
         # load shift
         aug_shift = torch.from_numpy(np.array([[aug_shift]])).float()
-        
+
         return dict(mel=mel, f0=f0_frames, volume=volume_frames, units=units, spk_id=spk_id, aug_shift=aug_shift, name=name, name_ext=name_ext)
 
     def __len__(self):

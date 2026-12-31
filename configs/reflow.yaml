@@ -49,6 +49,7 @@ train:
   num_workers: 2        # If your cpu and gpu are both very strong, set to 0 may be faster!
   amp_dtype: fp16       # fp32, fp16 or bf16 (fp16 or bf16 may be faster if it is supported by your gpu)
   batch_size: 48
+  drop_last_batch: false # Drop the final shorter batch (e.g. 101 / 48 -> 48,48 instead of 48,48,5)
   cache_all_data: true  # Save Internal-Memory or Graphics-Memory if it is false, but may be slow
   cache_device: 'cpu'   # Set to 'cuda' to cache the data into the Graphics-Memory, fastest speed for strong gpu
   cache_fp16: true
@@ -59,10 +60,14 @@ train:
   interval_force_save: 10000
   log_spec_interval: 2000           # log spectrogram media every N steps (0 disables)
   log_audio_interval: 2000          # log audio media every N steps (0 disables)
-  lr_ddsp: 0.0005                   # DDSP branch LR ( conditioning/regression )
-  lr_reflow: 0.0005                 # ReFlow branch LR ( generative detail )
-  # lr: 0.0005                      # legacy fallback: used for both branches when lr_ddsp/lr_reflow are unset
-  scheduler: 'step'                 # 'step' ( legacy ), 'cosine' or 'linear'
+  #lr_ddsp: 0.0005                   # DDSP branch LR ( conditioning/regression )
+  #lr_reflow: 0.0005                 # ReFlow branch LR ( generative detail )
+  lr: 0.0001 # stock = 0.0005       # legacy fallback: used for both branches when lr_ddsp/lr_reflow are unset
+  scheduler: 'step'                 # 'step' ( legacy ), 'cosine', 'linear' or 'sf' ( Schedule-Free averaging )
+  linear_warmup_steps: 0            # linear LR warmup over N optimizer steps (0 disables)
+  sf_beta: 0.9                      # Schedule-Free y = beta*x + (1-beta)*z (only scheduler: sf)
+  sf_r: 0.0                         # Schedule-Free x-averaging recency exponent (0 = uniform history, >0 favors recent)
+  sf_weight_lr_power: 2.0           # Schedule-Free averaging LR weighting exponent
   decay_step: 4000                  # end/horizon step of the schedule ( also StepLR interval for 'step' )
   decay_start: 0                    # cosine/linear: hold peak LR until this step, then decay to decay_step
   gamma: 0.9
@@ -72,4 +77,6 @@ train:
   # min_lr_reflow: 0.00001          # optional per-branch absolute floor ( overrides min_lr for ReFlow )
   weight_decay: 0.1
   lambda_ddsp: 1
-  save_opt: false  
+  save_opt: false
+  freeze_ddsp: false            # freeze DDSP branch, train ReFlow only, start at step 0
+  freeze_reflow: false          # freeze ReFlow branch, train DDSP only, start at step 0  

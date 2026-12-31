@@ -3,6 +3,7 @@ librosa
 matplotlib
 numpy==1.26.4
 PyYAML
+faiss-cpu
 resampy
 scikit_learn
 scipy

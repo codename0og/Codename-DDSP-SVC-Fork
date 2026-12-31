@@ -61,5 +61,12 @@ class MultiOptimizer(Optimizer):
         return {"optimizers": [opt.state_dict() for opt in self.optimizers]}
 
     def load_state_dict(self, state_dict):
-        for opt, sub_state in zip(self.optimizers, state_dict["optimizers"]):
+        optimizers = state_dict["optimizers"]
+        if len(optimizers) != len(self.optimizers):
+            raise ValueError(
+                "loaded optimizer state has a different number of branches")
+        for opt, sub_state in zip(self.optimizers, optimizers):
             opt.load_state_dict(sub_state)
+        self.param_groups = [
+            group for opt in self.optimizers for group in opt.param_groups
+        ]

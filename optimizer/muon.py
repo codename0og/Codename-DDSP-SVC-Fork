@@ -179,6 +179,13 @@ def get_params_for_muon(model) -> List[Parameter]:
 
 class Muon_AdamW(ChainedOptimizer):
     def __init__(self, model, lr=0.0005, weight_decay=0.0, muon_args={}, adamw_args={}, verbose=False):
+        # Only trainable parameters belong in the optimizer. When part or all
+        # of a branch is frozen, this keeps frozen weights out of the optimizer
+        # groups and state dicts.
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        if not trainable_params:
+            raise ValueError(
+                f'Muon_AdamW got no trainable parameters in {type(model).__name__}')
         muon_params_id_set = set(id(p) for p in get_params_for_muon(model))
         spec_muon = OptimizerSpec(Muon, muon_args, lambda param: id(param) in muon_params_id_set)
         spec_adamw = OptimizerSpec(torch.optim.AdamW, adamw_args, None)
@@ -188,4 +195,4 @@ class Muon_AdamW(ChainedOptimizer):
             callback = lambda p, spec_idx: print(
             f"Adding param {p.shape} to optimizer{spec_idx} {str(specs[spec_idx].class_type)}"
         )
-        super().__init__(model.parameters(), specs, lr=lr, weight_decay=weight_decay, optimizer_selection_callback=callback)
+        super().__init__(trainable_params, specs, lr=lr, weight_decay=weight_decay, optimizer_selection_callback=callback)

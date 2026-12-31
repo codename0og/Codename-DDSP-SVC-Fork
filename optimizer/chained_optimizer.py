@@ -56,6 +56,12 @@ class ChainedOptimizer(Optimizer):
 
         # Initialize the optimizers
         for spec, selected_params in zip(optimizer_specs, params_for_optimizers):
+            if not selected_params:
+                # An optimizer spec may select no parameters (for example a
+                # frozen or filtered parameter set). Keep index alignment
+                # without constructing an empty torch optimizer.
+                self.optimizers.append(None)
+                continue
             optimizer_args = {
                 'lr': lr,
                 'weight_decay': weight_decay,
@@ -67,25 +73,37 @@ class ChainedOptimizer(Optimizer):
 
     def state_dict(self) -> Dict[str, Any]:
         return {
-            "optimizers": [opt.state_dict() for opt in self.optimizers],
+            "optimizers": [
+                opt.state_dict() if opt is not None else None
+                for opt in self.optimizers
+            ],
             **super().state_dict(),
         }
 
     def load_state_dict(self, state_dict: Dict[str, Any]) -> None:
         optimizers = state_dict.pop("optimizers")
         super().load_state_dict(state_dict)
-        for i in range(len(self.optimizers)):
-            self.optimizers[i].load_state_dict(optimizers[i])
+        for i, opt in enumerate(self.optimizers):
+            sub_state = optimizers[i] if i < len(optimizers) else None
+            if opt is None:
+                continue
+            if sub_state is None:
+                raise RuntimeError(
+                    f'missing optimizer state for chained optimizer slot {i}')
+            opt.load_state_dict(sub_state)
 
     def zero_grad(self, set_to_none: bool = True) -> None:
         for opt in self.optimizers:
-            opt.zero_grad(set_to_none=set_to_none)
+            if opt is not None:
+                opt.zero_grad(set_to_none=set_to_none)
 
     def _copy_lr_to_optimizers(self) -> None:
         for param_group in self.param_groups:
             indices = param_group["optimizer_and_param_group_indices"]
             for optimizer_idx, param_group_idx in indices:
-                self.optimizers[optimizer_idx].param_groups[param_group_idx]["lr"] = param_group["lr"]
+                optimizer = self.optimizers[optimizer_idx]
+                if optimizer is not None:
+                    optimizer.param_groups[param_group_idx]["lr"] = param_group["lr"]
 
     def step(self, closure=None) -> None:
         loss = None
@@ -94,7 +112,8 @@ class ChainedOptimizer(Optimizer):
                 loss = closure()
         self._copy_lr_to_optimizers()
         for opt in self.optimizers:
-            opt.step(closure=None)
+            if opt is not None:
+                opt.step(closure=None)
         return loss
 
     def add_param_group(self, param_group: Dict[str, Any]) -> None:

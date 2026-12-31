@@ -8,6 +8,13 @@ import hashlib
 from ast import literal_eval
 from slicer import Slicer
 from ddsp.vocoder import F0_Extractor, Volume_Extractor, Units_Encoder
+from ddsp.units_index import (
+    UnitsIndexRetriever,
+    resolve_index_path,
+    smooth_voicing_weights,
+    validate_index_rate,
+    voiced_cache_path,
+)
 from ddsp.core import upsample
 from reflow.vocoder import load_model_vocoder
 from tqdm import tqdm
@@ -177,6 +184,21 @@ def parse_args(args=None, namespace=None):
         default=1000,
         help="DOPRI5 maximum neural network evaluations per slice"
     )
+    parser.add_argument(
+        "-index",
+        "--index_rate",
+        dest="index_rate",
+        type=validate_index_rate,
+        default=0.0,
+        help="target-unit index blend rate in [0.0, 1.0], 0 = off | default: 0.0",
+    )
+    parser.add_argument(
+        "-index_path",
+        "--index_path",
+        type=str,
+        default=None,
+        help="units index path | default: units_flat.index next to model, or <data.train_path>/index/units_flat.index",
+    )
 
     return parser.parse_args(args=args, namespace=namespace)
 
@@ -238,12 +260,34 @@ if __name__ == '__main__':
     
     cache_dir_path = os.path.join(os.path.dirname(__file__), "cache")
     cache_file_path = os.path.join(cache_dir_path, f"{cmd.pitch_extractor}_{hop_size}_{cmd.f0_min}_{cmd.f0_max}_{md5_hash}.npy")
+    voiced_cache_file_path = voiced_cache_path(cache_file_path)
+    use_voicing = cmd.index_rate > 0
+    voiced_weights = None
     
     is_cache_available = os.path.exists(cache_file_path)
     if is_cache_available:
         # f0 cache load
         print('Loading pitch curves for input audio from cache directory...')
         f0 = np.load(cache_file_path, allow_pickle=False)
+        if use_voicing:
+            if os.path.exists(voiced_cache_file_path):
+                voiced = np.load(voiced_cache_file_path, allow_pickle=False)
+            else:
+                print('Extracting voicing mask for index retrieval...')
+                pitch_extractor = F0_Extractor(
+                                    cmd.pitch_extractor,
+                                    sample_rate,
+                                    hop_size,
+                                    float(cmd.f0_min),
+                                    float(cmd.f0_max))
+                _, voiced = pitch_extractor.extract(
+                                    audio,
+                                    uv_interp = False,
+                                    device = device,
+                                    return_voiced = True)
+                os.makedirs(cache_dir_path, exist_ok=True)
+                np.save(voiced_cache_file_path, voiced, allow_pickle=False)
+            voiced_weights = smooth_voicing_weights(voiced)
     else:
         # extract f0
         print('Pitch extractor type: ' + cmd.pitch_extractor)
@@ -254,11 +298,21 @@ if __name__ == '__main__':
                             float(cmd.f0_min), 
                             float(cmd.f0_max))
         print('Extracting the pitch curve of the input audio...')
-        f0 = pitch_extractor.extract(audio, uv_interp = True, device = device)
+        if use_voicing:
+            f0, voiced = pitch_extractor.extract(
+                                audio,
+                                uv_interp = True,
+                                device = device,
+                                return_voiced = True)
+            voiced_weights = smooth_voicing_weights(voiced)
+        else:
+            f0 = pitch_extractor.extract(audio, uv_interp = True, device = device)
         
         # f0 cache save
         os.makedirs(cache_dir_path, exist_ok=True)
         np.save(cache_file_path, f0, allow_pickle=False)
+        if use_voicing:
+            np.save(voiced_cache_file_path, voiced, allow_pickle=False)
     
     f0 = torch.from_numpy(f0).float().to(device).unsqueeze(-1).unsqueeze(0)
     
@@ -296,6 +350,20 @@ if __name__ == '__main__':
                         args.data.encoder_hop_size,
                         cnhubertsoft_gate=cnhubertsoft_gate,
                         device = device)
+    index_retriever = None
+    if cmd.index_rate > 0:
+        index_path = resolve_index_path(
+            cmd.index_path,
+            model_ckpt=cmd.model_ckpt,
+            train_path=args.data.train_path)
+        print('Loading target units index: ' + str(index_path))
+        index_retriever = UnitsIndexRetriever(
+            index_path,
+            expected_dim=args.data.encoder_out_channels)
+        print(
+            'Loaded index: ' + str(index_retriever.num_frames) +
+            ' frames, dim=' + str(index_retriever.dimension) +
+            ', index_rate=' + str(cmd.index_rate))
                             
     # speaker id or mix-speaker dictionary
     spk_mix_dict = literal_eval(cmd.spk_mix_dict)
@@ -354,6 +422,20 @@ if __name__ == '__main__':
             start_frame = segment[0]
             seg_input = torch.from_numpy(segment[1]).float().unsqueeze(0).to(device)
             seg_units = units_encoder.encode(seg_input, sample_rate, hop_size)
+            if index_retriever is not None:
+                seg_weights = None
+                if voiced_weights is not None:
+                    seg_weights = voiced_weights[start_frame : start_frame + seg_units.size(1)]
+                    if seg_weights.shape[0] < seg_units.size(1):
+                        seg_weights = np.pad(
+                            seg_weights,
+                            (0, seg_units.size(1) - seg_weights.shape[0]),
+                            mode='constant',
+                            constant_values=0.0)
+                    elif seg_weights.shape[0] > seg_units.size(1):
+                        seg_weights = seg_weights[:seg_units.size(1)]
+                seg_units = index_retriever.blend(
+                    seg_units, cmd.index_rate, frame_weights=seg_weights)
             seg_f0 = f0[:, start_frame : start_frame + seg_units.size(1), :]
             seg_volume = volume[:, start_frame : start_frame + seg_units.size(1), :]    
             seg_mel = model(

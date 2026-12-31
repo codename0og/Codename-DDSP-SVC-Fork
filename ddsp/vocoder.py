@@ -40,7 +40,7 @@ class F0_Extractor:
                 F0_KERNEL['fcpe'] = spawn_bundled_infer_model(device=self.device_fcpe)
             self.fcpe = F0_KERNEL['fcpe']
                 
-    def extract(self, audio, uv_interp = False, device = None, silence_front = 0): # audio: 1d numpy array
+    def extract(self, audio, uv_interp = False, device = None, silence_front = 0, return_voiced = False): # audio: 1d numpy array
         # extractor start time
         n_frames = int(len(audio) // self.hop_size) + 1
         
@@ -95,12 +95,17 @@ class F0_Extractor:
         else:
             raise ValueError(f" [x] Unknown f0 extractor: {self.f0_extractor}")
                     
+        # keep the source voicing state before optional interpolation
+        voiced = f0 > 0
+
         # interpolate the unvoiced f0 
         if uv_interp:
             uv = f0 == 0
             if len(f0[~uv]) > 0:
                 f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
             f0[f0 < self.f0_min] = self.f0_min
+        if return_voiced:
+            return f0, voiced
         return f0
 
 

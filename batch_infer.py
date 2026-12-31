@@ -12,6 +12,13 @@ import hashlib
 from ast import literal_eval
 from slicer import Slicer
 from ddsp.vocoder import F0_Extractor, Volume_Extractor, Units_Encoder
+from ddsp.units_index import (
+    UnitsIndexRetriever,
+    resolve_index_path,
+    smooth_voicing_weights,
+    validate_index_rate,
+    voiced_cache_path,
+)
 from ddsp.core import upsample
 from reflow.vocoder import load_model_vocoder
 from tqdm import tqdm
@@ -217,10 +224,25 @@ def parse_args(args=None, namespace=None):
         default=["wav", "flac"],
         help="list of using file extensions, e.g.) -f wav flac ... | default: wav flac"
     )
+    parser.add_argument(
+        "-index",
+        "--index_rate",
+        dest="index_rate",
+        type=validate_index_rate,
+        default=0.0,
+        help="target-unit index blend rate in [0.0, 1.0], 0 = off | default: 0.0",
+    )
+    parser.add_argument(
+        "-index_path",
+        "--index_path",
+        type=str,
+        default=None,
+        help="units index path | default: units_flat.index next to model, or <data.train_path>/index/units_flat.index",
+    )
     return parser.parse_args(args=args, namespace=namespace)
 
 
-def infer(input_path, output_path, cmd, device, model, vocoder, args, units_encoder):
+def infer(input_path, output_path, cmd, device, model, vocoder, args, units_encoder, index_retriever=None):
     # load input
     audio, sample_rate = librosa.load(input_path, sr=None)
     if len(audio.shape) > 1:
@@ -238,12 +260,34 @@ def infer(input_path, output_path, cmd, device, model, vocoder, args, units_enco
     cache_dir_path = os.path.join(os.path.dirname(__file__), "cache")
     cache_file_path = os.path.join(cache_dir_path,
                                    f"{cmd.pitch_extractor}_{hop_size}_{cmd.f0_min}_{cmd.f0_max}_{md5_hash}.npy")
+    voiced_cache_file_path = voiced_cache_path(cache_file_path)
+    use_voicing = index_retriever is not None
+    voiced_weights = None
 
     is_cache_available = os.path.exists(cache_file_path)
     if is_cache_available:
         # f0 cache load
         print('Loading pitch curves for input audio from cache directory...')
         f0 = np.load(cache_file_path, allow_pickle=False)
+        if use_voicing:
+            if os.path.exists(voiced_cache_file_path):
+                voiced = np.load(voiced_cache_file_path, allow_pickle=False)
+            else:
+                print('Extracting voicing mask for index retrieval...')
+                pitch_extractor = F0_Extractor(
+                    cmd.pitch_extractor,
+                    sample_rate,
+                    hop_size,
+                    float(cmd.f0_min),
+                    float(cmd.f0_max))
+                _, voiced = pitch_extractor.extract(
+                    audio,
+                    uv_interp=False,
+                    device=device,
+                    return_voiced=True)
+                os.makedirs(cache_dir_path, exist_ok=True)
+                np.save(voiced_cache_file_path, voiced, allow_pickle=False)
+            voiced_weights = smooth_voicing_weights(voiced)
     else:
         # extract f0
         print('Pitch extractor type: ' + cmd.pitch_extractor)
@@ -254,11 +298,21 @@ def infer(input_path, output_path, cmd, device, model, vocoder, args, units_enco
             float(cmd.f0_min),
             float(cmd.f0_max))
         print('Extracting the pitch curve of the input audio...')
-        f0 = pitch_extractor.extract(audio, uv_interp=True, device=device)
+        if use_voicing:
+            f0, voiced = pitch_extractor.extract(
+                audio,
+                uv_interp=True,
+                device=device,
+                return_voiced=True)
+            voiced_weights = smooth_voicing_weights(voiced)
+        else:
+            f0 = pitch_extractor.extract(audio, uv_interp=True, device=device)
 
         # f0 cache save
         os.makedirs(cache_dir_path, exist_ok=True)
         np.save(cache_file_path, f0, allow_pickle=False)
+        if use_voicing:
+            np.save(voiced_cache_file_path, voiced, allow_pickle=False)
 
     f0 = torch.from_numpy(f0).float().to(device).unsqueeze(-1).unsqueeze(0)
 
@@ -286,6 +340,18 @@ def infer(input_path, output_path, cmd, device, model, vocoder, args, units_enco
 
     input = torch.from_numpy(audio).float().unsqueeze(0).to(device)
     units = units_encoder.encode(input, sample_rate, hop_size)
+    if index_retriever is not None:
+        fw = voiced_weights
+        if fw is not None:
+            if fw.shape[0] < units.size(1):
+                fw = np.pad(
+                    fw,
+                    (0, units.size(1) - fw.shape[0]),
+                    mode='constant',
+                    constant_values=0.0)
+            elif fw.shape[0] > units.size(1):
+                fw = fw[:units.size(1)]
+        units = index_retriever.blend(units, cmd.index_rate, frame_weights=fw)
 
     # speaker id or mix-speaker dictionary
     spk_mix_dict = literal_eval(cmd.spk_mix_dict)
@@ -372,6 +438,20 @@ if __name__ == '__main__':
         args.data.encoder_hop_size,
         cnhubertsoft_gate=cnhubertsoft_gate,
         device=device)
+    index_retriever = None
+    if cmd.index_rate > 0:
+        index_path = resolve_index_path(
+            cmd.index_path,
+            model_ckpt=cmd.model_ckpt,
+            train_path=args.data.train_path)
+        print('Loading target units index: ' + str(index_path))
+        index_retriever = UnitsIndexRetriever(
+            index_path,
+            expected_dim=args.data.encoder_out_channels)
+        print(
+            'Loaded index: ' + str(index_retriever.num_frames) +
+            ' frames, dim=' + str(index_retriever.dimension) +
+            ', index_rate=' + str(cmd.index_rate))
     wav_paths = traverse_dir(
         cmd.input,
         extensions=extensions,
@@ -384,4 +464,4 @@ if __name__ == '__main__':
         output_path = (pathlib.Path(cmd.output) / rel_path).with_suffix('.wav')
         print('_______________________________')
         print('Input: ' + str(input_path))
-        infer(input_path, output_path, cmd, device, model, vocoder, args, units_encoder)
+        infer(input_path, output_path, cmd, device, model, vocoder, args, units_encoder, index_retriever)

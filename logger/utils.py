@@ -115,7 +115,8 @@ def load_model(
         optimizer,
         name='model',
         postfix='',
-        device='cpu'):
+        device='cpu',
+        load_optimizer=True):
     if postfix == '':
         postfix = '_' + postfix
     path = os.path.join(expdir, name+postfix)
@@ -132,6 +133,9 @@ def load_model(
         ckpt = torch.load(path_pt, map_location=torch.device(device))
         global_step = ckpt['global_step']
         model.load_state_dict(ckpt['model'], strict=False)
-        if ckpt.get('optimizer') != None:
-            optimizer.load_state_dict(ckpt['optimizer'])
+        if load_optimizer and ckpt.get('optimizer') is not None:
+            try:
+                optimizer.load_state_dict(ckpt['optimizer'])
+            except (RuntimeError, ValueError, KeyError) as exc:
+                print(f' [*] optimizer state not loaded ({exc}); starting fresh')
     return global_step, model, optimizer

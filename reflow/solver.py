@@ -86,14 +86,12 @@ def test(args, model, vocoder, loader_test, saver):
     with torch.no_grad():
         for bidx, data in enumerate(loader_test):
             fn = data['name'][0]
-            print('--------')
             print('{}/{} - {}'.format(bidx, num_batches, fn))
 
             # unpack data
             for k in data.keys():
                 if not k.startswith('name'):
                     data[k] = data[k].to(args.device)
-            print('>>', data['name'][0])
 
             # forward
             st_time = time.time()
@@ -105,6 +103,7 @@ def test(args, model, vocoder, loader_test, saver):
                     vocoder=vocoder,
                     infer=True,
                     return_wav=False,
+                    use_tqdm=False,
                     infer_step=args.infer.infer_step, 
                     method=args.infer.method,
                     t_start=args.model.t_start,
@@ -112,16 +111,17 @@ def test(args, model, vocoder, loader_test, saver):
                     rtol=float(args.infer.get('rtol', 1e-3)),
                     atol=float(args.infer.get('atol', 1e-5)),
                     max_nfe=int(args.infer.get('max_nfe', 1000)))
-            signal = vocoder.infer(mel, data['f0'])
-            ed_time = time.time()
-                        
-            # RTF
-            run_time = ed_time - st_time
-            song_time = signal.shape[-1] / args.data.sampling_rate
-            rtf = run_time / song_time
-            print('RTF: {}  | {} / {}'.format(rtf, run_time, song_time))
-            rtf_all.append(rtf)
-           
+            # The synthesized waveform is only needed for optional audio media
+            # logging.  Validation losses and mel metrics use `mel` above.
+            signal = None
+            if log_audio_now:
+                signal = vocoder.infer(mel, data['f0'])
+                ed_time = time.time()
+                run_time = ed_time - st_time
+                song_time = signal.shape[-1] / args.data.sampling_rate
+                rtf = run_time / song_time
+                print('RTF: {}  | {} / {}'.format(rtf, run_time, song_time))
+                rtf_all.append(rtf)
             # loss
             ddsp_loss, reflow_loss = model(
                 data['units'], 
@@ -171,7 +171,8 @@ def test(args, model, vocoder, loader_test, saver):
     # check
     print(' [test_ddsp_loss] test_ddsp_loss:', test_ddsp_loss)
     print(' [test_reflow_loss] test_reflow_loss:', test_reflow_loss)
-    print(' Real Time Factor', np.mean(rtf_all))
+    if len(rtf_all) > 0:
+        print(' Real Time Factor', np.mean(rtf_all))
     print(' Mel Val MSE', mel_val_mse_all)
     saver.log_value({
         'validation/mel_val_mse': mel_val_mse_all
@@ -204,6 +205,9 @@ def train(args, initial_global_step, model, optimizer, scheduler, vocoder, loade
     num_batches = len(loader_train)
     start_epoch = initial_global_step // num_batches
     model.train()
+    # Schedule-Free optimizers switch model weights to y for training.
+    if hasattr(optimizer, 'train'):
+        optimizer.train()
     saver.log_info('======= start training =======')
     scaler = GradScaler()
     if args.train.amp_dtype == 'fp32':
@@ -252,7 +256,8 @@ def train(args, initial_global_step, model, optimizer, scheduler, vocoder, loade
                     scaler.scale(loss).backward()
                     scaler.step(optimizer)
                     scaler.update()
-                scheduler.step()
+                if scheduler is not None:
+                    scheduler.step()
                 
             # log loss
             if saver.global_step % args.train.interval_log == 0:
@@ -288,6 +293,10 @@ def train(args, initial_global_step, model, optimizer, scheduler, vocoder, loade
             
             # validation
             if saver.global_step % args.train.interval_val == 0:
+                # Schedule-Free saves/evaluates averaged weights x, not the
+                # gradient-point weights y used during training steps.
+                if hasattr(optimizer, 'eval'):
+                    optimizer.eval()
                 optimizer_save = optimizer if args.train.save_opt else None
                 
                 # save latest
@@ -314,3 +323,5 @@ def train(args, initial_global_step, model, optimizer, scheduler, vocoder, loade
                 })
                 
                 model.train()
+                if hasattr(optimizer, 'train'):
+                    optimizer.train()
