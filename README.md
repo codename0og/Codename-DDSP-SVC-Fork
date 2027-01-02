@@ -215,3 +215,5 @@ The front-end uses technologies such as sliding window, cross-fading, SOLA-based
 - [Diffusion-SVC](https://github.com/CNChTu/Diffusion-SVC)
 
 - [SO-VITS-SVC](https://github.com/svc-develop-team/so-vits-svc)
+
+- [ReDimNet2](https://github.com/PalabraAI/redimnet2)
