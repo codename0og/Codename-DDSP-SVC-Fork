@@ -197,8 +197,9 @@ class Unit2Wav(nn.Module):
             out_dims=out_dims)
 
     def forward(self, units, f0, volume, spk_id=None, spk_mix_dict=None, aug_shift=None, vocoder=None,
-                gt_spec=None, infer=True, return_wav=False, infer_step=10, method='euler', t_start=0.0, 
-                silence_front=0, use_tqdm=True, generator=None, rtol=1e-3, atol=1e-5, max_nfe=1000):
+                gt_spec=None, infer=True, return_wav=False, return_ddsp_wav=False, infer_step=10, method='euler', t_start=0.0, 
+                silence_front=0, use_tqdm=True, generator=None, rtol=1e-3, atol=1e-5, max_nfe=1000,
+                return_ba_state=False):
         
         '''
         input: 
@@ -215,11 +216,25 @@ class Unit2Wav(nn.Module):
             
         if not infer:
             ddsp_loss = F.mse_loss(ddsp_mel, gt_spec)
+            reflow_state = None
             if t_start < 1.0:
-                reflow_loss = self.reflow_model(ddsp_mel, gt_spec=gt_spec, t_start=t_start, infer=False, generator=generator)
+                reflow_out = self.reflow_model(
+                    ddsp_mel, gt_spec=gt_spec, t_start=t_start, infer=False,
+                    generator=generator, return_state=return_ba_state)
+                if return_ba_state:
+                    reflow_loss, reflow_state = reflow_out
+                else:
+                    reflow_loss = reflow_out
             else:
                 reflow_loss = torch.tensor(0)
-            return ddsp_loss, reflow_loss
+            result = [ddsp_loss, reflow_loss]
+            if return_ddsp_wav:
+                result.append(ddsp_wav)
+            if return_ba_state:
+                result.extend([ddsp_mel, reflow_state])
+            if len(result) == 2:
+                return result[0], result[1]
+            return tuple(result)
         else:
             if gt_spec is not None and ddsp_mel is None:
                 ddsp_mel = gt_spec

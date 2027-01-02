@@ -48,6 +48,10 @@ The 'config.json' of the vocoder needs to be at the same directory, for example,
 
 Download the pre-trained [RMVPE](https://github.com/yxlllc/RMVPE/releases/download/230917/rmvpe.zip) extractor and unzip it into `pretrain/` folder.
 
+- Optional timbre loss embedder (only needed when `train.timbre_loss.weight > 0`):
+
+Download [ReDimNet2 B4-LM (vox2)](https://github.com/PalabraAI/redimnet2/releases/download/v1.0.0/b4-vox2-lm.pt) and place it at `pretrain/redimnet2/b4-vox2-lm.pt`.
+
 ## 3. Preprocessing
 
 Put all the training dataset (.wav format audio clips) in the below directory: `data/train/audio`. Put all the validation dataset (.wav format audio clips) in the below directory: `data/val/audio`. You can also run
@@ -122,6 +126,36 @@ After training starts, a weight is temporarily saved every 'interval_val' step, 
 You can safely interrupt training, then running the same command line will resume training.
 
 You can also finetune the model if you interrupt training first, then re-preprocess the new dataset or change the training parameters (batchsize, lr etc.) and then run the same command line.
+
+### Born-Again multi-teacher training
+
+`train_ba.py` trains the normal student model while frozen teacher checkpoint/s supervise its DDSP mel and ReFlow velocity outputs. Teacher/s may have different architectures/widths; they are specified in the `born_again` section of a copy of the normal config (see `configs/reflow_ba.yaml`):
+
+```yaml
+born_again:
+  ddsp_weight: 0.5
+  reflow_weight: 0.2
+  warmup_steps: 0
+  selective: true          # only use teachers that beat the student on each sample
+  margin: 0.0
+  teachers:
+    - name: v1
+      ckpt: path/to/v1.pt
+      arch: 6x512-6x1024    # DDSP layers x channels - ReFlow layers x channels
+      weight: 0.5           # teacher weights are normalized (5:5 here)
+    - name: v4
+      ckpt: path/to/v4.pt
+      arch: 6x1024-6x1024
+      weight: 0.5
+```
+
+Run it with `_run-train-ba.bat` (optionally drag a config onto it or pass a config path) or:
+
+```bash
+python train_ba.py -c configs/reflow_ba.yaml
+```
+
+The student starts from `model_0.pt` in `env.expdir` like normal finetuning (or resumes the latest checkpoint there). Teachers are frozen, excluded from the optimizer, and never saved into the model. Teacher `arch` can be omitted when it matches the main model; `selective: false` uses the configured teacher weights unconditionally.
 
 ## 5. Visualization
 

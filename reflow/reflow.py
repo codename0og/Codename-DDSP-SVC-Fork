@@ -17,24 +17,34 @@ class RectifiedFlow(nn.Module):
         self.spec_min = spec_min
         self.spec_max = spec_max
     
-    def reflow_loss(self, x_1, t, cond, loss_type='l2_lognorm', generator=None):
+    def reflow_loss(self, x_1, t, cond, loss_type='l2_lognorm', generator=None, return_state=False):
         if generator is None:
             x_0 = torch.randn_like(x_1)
         else:
             x_0 = torch.randn(x_1.shape, device=x_1.device, dtype=x_1.dtype, generator=generator)
-        x_t = x_0 + t[:, None, None, None] * (x_1 - x_0)
+        v_target = x_1 - x_0
+        x_t = x_0 + t[:, None, None, None] * v_target
         v_pred = self.velocity_fn(x_t, 1000 * t, cond)
         
         if loss_type == 'l1':
-            loss = (x_1 - x_0 - v_pred).abs().mean()
+            loss = (v_target - v_pred).abs().mean()
         elif loss_type == 'l2':
-            loss = F.mse_loss(x_1 - x_0, v_pred)
+            loss = F.mse_loss(v_target, v_pred)
         elif loss_type == 'l2_lognorm':
             weights = 0.398942 / t / (1 - t) * torch.exp(-0.5 * torch.log(t / ( 1 - t)) ** 2)
-            loss = torch.mean(weights[:, None, None, None] * F.mse_loss(x_1 - x_0, v_pred, reduction='none'))
+            loss = torch.mean(weights[:, None, None, None] * F.mse_loss(v_target, v_pred, reduction='none'))
         else:
             raise NotImplementedError()
 
+        if return_state:
+            state = {
+                'v_pred': v_pred,
+                'x_t': x_t.detach(),
+                't': t.detach(),
+                'cond': cond.detach(),
+                'v_target': v_target.detach(),
+            }
+            return loss, state
         return loss
     
     def sample_euler(self, x, t, dt, cond):
@@ -184,7 +194,8 @@ class RectifiedFlow(nn.Module):
                 generator=None,
                 rtol=1e-3,
                 atol=1e-5,
-                max_nfe=2000):
+                max_nfe=2000,
+                return_state=False):
         cond = condition.transpose(1, 2) # [B, H, T]
         b, device = condition.shape[0], condition.device
         if t_start < 0.0:
@@ -194,7 +205,8 @@ class RectifiedFlow(nn.Module):
             x_1 = x_1.transpose(1, 2)[:, None, :, :]  # [B, 1, M, T]
             t = t_start + (1.0 - t_start) * torch.rand(b, device=device, generator=generator)
             t = torch.clip(t, 1e-7, 1-1e-7)
-            return self.reflow_loss(x_1, t, cond=cond, generator=generator)
+            return self.reflow_loss(
+                x_1, t, cond=cond, generator=generator, return_state=return_state)
         else:
             shape = (cond.shape[0], 1, self.out_dims, cond.shape[2]) # [B, 1, M, T]
             

@@ -4,10 +4,13 @@ import re
 import numpy as np
 import librosa
 import torch
+import torch.nn.functional as F
 import random
 from tqdm import tqdm
 from torch.utils.data import Dataset
 import concurrent.futures
+
+from .timbre_loss import timbre_loss_enabled
 
 
 def get_npy_shape(file_path):
@@ -62,7 +65,9 @@ def traverse_dir(
     return file_list
 
 
-def get_data_loaders(args, whole_audio=False):
+def get_data_loaders(args, whole_audio=False, load_audio=None):
+    if load_audio is None:
+        load_audio = timbre_loss_enabled(args.train)
     data_train = AudioDataset(
         args.data.train_path,
         waveform_sec=args.data.duration,
@@ -74,7 +79,8 @@ def get_data_loaders(args, whole_audio=False):
         n_spk=args.model.n_spk,
         device=args.train.cache_device,
         fp16=args.train.cache_fp16,
-        use_aug=True
+        use_aug=True,
+        load_audio=load_audio
     )
 
     drop_last_batch = bool(args.train.get('drop_last_batch', False))
@@ -128,12 +134,14 @@ class AudioDataset(Dataset):
         device='cpu',
         fp16=False,
         use_aug=False,
+        load_audio=False,
     ):
         super().__init__()
 
         self.sample_rate = sample_rate
         self.hop_size = hop_size
         self.crop_len = int(waveform_sec * sample_rate / hop_size)
+        self.load_audio = load_audio
         self.path_root = path_root
         self.paths = traverse_dir(
             os.path.join(path_root, 'audio'),
@@ -224,6 +232,10 @@ class AudioDataset(Dataset):
                         'aug_vol': aug_vol,
                         'spk_id': spk_id
                         }
+            if self.load_audio:
+                path_audio = os.path.join(self.path_root, 'audio', name_ext)
+                audio, _ = librosa.load(path_audio, sr=self.sample_rate, mono=True)
+                data_dict['audio'] = torch.from_numpy(audio).float()
             return name_ext, data_dict
 
         max_workers = max(min(32, os.cpu_count()), 4)
@@ -292,7 +304,16 @@ class AudioDataset(Dataset):
         # load shift
         aug_shift = torch.from_numpy(np.array([[aug_shift]])).float()
 
-        return dict(mel=mel, f0=f0_frames, volume=volume_frames, units=units, spk_id=spk_id, aug_shift=aug_shift, name=name, name_ext=name_ext)
+        out = dict(mel=mel, f0=f0_frames, volume=volume_frames, units=units,
+                   spk_id=spk_id, aug_shift=aug_shift, name=name, name_ext=name_ext)
+        if self.load_audio:
+            sample_start = start_frame * self.hop_size
+            sample_len = units_frame_len * self.hop_size
+            audio = data_buffer['audio'][sample_start : sample_start + sample_len]
+            if audio.numel() < sample_len:
+                audio = F.pad(audio, (0, sample_len - audio.numel()))
+            out['audio'] = audio
+        return out
 
     def __len__(self):
         return len(self.paths)

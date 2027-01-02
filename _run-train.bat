@@ -1,7 +1,7 @@
 @echo off
 
 setlocal
-title Trainer
+title DDSP-SVC Trainer
 
 python train_reflow.py -c configs\reflow.yaml
 echo.

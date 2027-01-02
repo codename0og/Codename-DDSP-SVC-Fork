@@ -15,6 +15,7 @@ from optimizer.warmup import LinearWarmupScheduler, parse_linear_warmup_steps
 from logger import utils
 
 from reflow.data_loaders import get_data_loaders
+from reflow.timbre_loss import build_timbre_loss, parse_timbre_config
 from reflow.vocoder import Vocoder, Unit2Wav
 
 
@@ -193,6 +194,19 @@ if __name__ == '__main__':
         torch.cuda.set_device(args.env.gpu_id)
     model.to(args.device)
 
+    # Optional frozen timbre auxiliary loss on the DDSP waveform.
+    timbre_criterion = None
+    timbre_cfg = parse_timbre_config(args.train)
+    if timbre_cfg is not None:
+        if freeze_ddsp:
+            print(' > timbre_loss: ignored because freeze_ddsp is true')
+        else:
+            timbre_criterion = build_timbre_loss(args, device=args.device)
+            print(f' > timbre_loss: weight {timbre_cfg["weight"]:g}, '
+                  f'warmup {timbre_cfg["warmup_steps"]} steps, '
+                  f'max_samples {timbre_cfg["max_samples"]}, '
+                  f'embedder ReDimNet2 B4-LM (vox2)')
+
     # load parameters Per-branch learning rates.
     lr_default = args.train.get('lr', None)
     lr_ddsp = args.train.get('lr_ddsp', lr_default)
@@ -331,7 +345,9 @@ if __name__ == '__main__':
               f'(first-update lr: {warmup_lr_desc})')
 
     # datas
-    loader_train, loader_valid = get_data_loaders(args, whole_audio=False)
+    loader_train, loader_valid = get_data_loaders(
+        args, whole_audio=False, load_audio=timbre_criterion is not None)
 
     # run
-    train(args, initial_global_step, model, optimizer, scheduler, vocoder, loader_train, loader_valid)
+    train(args, initial_global_step, model, optimizer, scheduler, vocoder, loader_train, loader_valid,
+          timbre_criterion=timbre_criterion)
